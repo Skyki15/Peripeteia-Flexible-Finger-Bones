@@ -12,6 +12,7 @@ namespace FlexibleFingerBones;
 ///  - Right hand on a melee weapon (a sabre, knife, hook...): melee grip.
 ///  - Left hand on the gun's front (IKControl.leftHandObj, or weaponGrabPoint while reloading): support grip.
 ///  - Otherwise the hand is open, as the game made it.
+///  - Another mod can pose a hand instead (Api), as Melee Overhaul does with its swords.
 /// "On" means the hand bone is within a few centimetres of that point, so a hand the game (or a mod) takes off the
 /// weapon opens again.
 /// </summary>
@@ -26,6 +27,7 @@ internal static class Hands
         public GauntletRig.HandRig Rig;
         public readonly float[] Target = new float[GauntletRig.JointCount];
         public string Shown = "open";
+        public bool Posed; // by another mod (Api)
 
         // The renderers given the rigged mesh, with their own bones, to notice (and undo) a mesh swapped back.
         public Mesh Source, Rigged;
@@ -38,6 +40,7 @@ internal static class Hands
     private static int _tries;
     private static float _nextTry, _nextCheck;
     private static int _logged;
+    private static readonly float[] Mix = new float[5];
 
     public static GauntletRig.HandRig RigOf(bool left) => (left ? Left : Right).Rig;
 
@@ -74,9 +77,8 @@ internal static class Hands
         if (Right.Rig is null && Left.Rig is null) return;
 
         Decide(ik);
-        float k = 1f - MathF.Exp(-Time.deltaTime / Math.Max(0.01f, Plugin.CloseTime.Value / 3f));
-        Move(Right, k);
-        Move(Left, k);
+        Move(Right, Step(Right));
+        Move(Left, Step(Left));
     }
 
     // ------------------------------------------------------------------ poses
@@ -86,17 +88,47 @@ internal static class Hands
         bool on = Plugin.Enabled.Value && !Refs.Health.dead;
         var gun = on ? Refs.Shooter.AttachedGun : null;
         bool armed = Util.Alive(gun) && gun.gameObject.activeInHierarchy;
-        bool melee = armed && Util.Alive(gun.melee) && Util.Alive(gun.melee.GetComponent<ItemInfo>()); // a gun's bayonet has no item
-        float right = armed && Right.Rig is not null ? Near(Right.Rig.Hand, ik.rightHandObj) : 0f;
-        float left = armed && Left.Rig is not null
-            ? Math.Max(Near(Left.Rig.Hand, ik.leftHandObj), Near(Left.Rig.Hand, ik.weaponGrabPoint)) : 0f;
+        Right.Posed = Left.Posed = false;
 
-        if (on && Api.RightHold.On) Aim(Right, Api.RightHold.Fingers, Api.RightHold.Index, Api.RightHold.Thumb, 1f, "pose from another mod");
-        else if (melee) Aim(Right, Plugin.MeleeFingers.Value, Plugin.MeleeIndex.Value, Plugin.MeleeThumb.Value, right, "melee grip");
-        else Aim(Right, Plugin.GunFingers.Value, Plugin.GunTrigger.Value, Plugin.GunThumb.Value, right, "gun grip");
+        if (Right.Rig is not null && !(on && Posed(Right, false, Api.RightHold)))
+        {
+            float right = armed ? Near(Right.Rig.Hand, ik.rightHandObj) : 0f;
+            bool melee = armed && Util.Alive(gun.melee) && Util.Alive(gun.melee.GetComponent<ItemInfo>()); // a gun's bayonet has no item
+            if (melee) Aim(Right, Plugin.MeleeFingers.Value, Plugin.MeleeIndex.Value, Plugin.MeleeThumb.Value, right, "melee grip");
+            else Aim(Right, Plugin.GunFingers.Value, Plugin.GunTrigger.Value, Plugin.GunThumb.Value, right, "gun grip");
+        }
+        if (Left.Rig is not null && !(on && Posed(Left, true, Api.LeftHold)))
+        {
+            float left = armed ? Math.Max(Near(Left.Rig.Hand, ik.leftHandObj), Near(Left.Rig.Hand, ik.weaponGrabPoint)) : 0f;
+            Aim(Left, Plugin.SupportFingers.Value, Plugin.SupportIndex.Value, Plugin.SupportThumb.Value, left, "support grip");
+        }
+    }
 
-        if (on && Api.LeftHold.On) Aim(Left, Api.LeftHold.Fingers, Api.LeftHold.Index, Api.LeftHold.Thumb, 1f, "pose from another mod");
-        else Aim(Left, Plugin.SupportFingers.Value, Plugin.SupportIndex.Value, Plugin.SupportThumb.Value, left, "support grip");
+    /// <summary>Another mod poses this hand now (Api: HoldPose, then the posers).</summary>
+    private static bool Posed(Side s, bool left, Api.Hold hold)
+    {
+        s.Posed = true;
+        if (hold.On)
+        {
+            Aim(s, hold.Curl, "pose from another mod");
+            return true;
+        }
+        foreach (var (mod, pose) in Api.Posers)
+        {
+            Array.Clear(Mix, 0, Mix.Length);
+            string shown;
+            try { shown = pose(left, s.Rig.Hand, Mix); }
+            catch (Exception e)
+            {
+                Util.Warn("poser " + mod, e);
+                continue;
+            }
+            if (shown is null) continue;
+            Aim(s, Mix, shown);
+            return true;
+        }
+        s.Posed = false;
+        return false;
     }
 
     /// <summary>1 when the hand is on the point, fading to 0 a few centimetres away.</summary>
@@ -109,24 +141,38 @@ internal static class Hands
 
     private static void Aim(Side s, float fingers, float index, float thumb, float amount, string what)
     {
-        if (s.Rig is null) return;
-        fingers *= amount;
-        index *= amount;
-        thumb *= amount;
+        Mix[0] = index * amount;
+        Mix[1] = Mix[2] = Mix[3] = fingers * amount;
+        Mix[4] = thumb * amount;
+        Aim(s, Mix, amount >= 0.5f ? what : "open");
+    }
+
+    /// <summary>Each finger's amount (index, middle, ring, little, thumb; 0 open .. 1 a tight fist) as the hand's target.</summary>
+    private static void Aim(Side s, float[] curl, string shown)
+    {
         for (int f = 0; f < 4; f++)
         {
-            float a = f == 0 ? index : fingers;
+            float a = Math.Clamp(curl[f], 0f, 1f);
             s.Target[f * 3] = a * MaxKnuckle;
             s.Target[f * 3 + 1] = a * MaxMiddle;
             s.Target[f * 3 + 2] = a * MaxTip;
         }
-        s.Target[12] = thumb * MaxThumbBase;
-        s.Target[13] = thumb * MaxThumbTip;
-
-        string shown = amount >= 0.5f ? what : "open";
+        float t = Math.Clamp(curl[4], 0f, 1f);
+        s.Target[12] = t * MaxThumbBase;
+        s.Target[13] = t * MaxThumbTip;
         if (shown == s.Shown) return;
         s.Shown = shown;
         if (_logged++ < 40) Plugin.L.LogInfo($"{s.Name}: {shown}");
+    }
+
+    /// <summary>
+    /// How far the fingers get this frame. While the game stands still they don't move either, but for a hand another mod
+    /// poses: that may be an editor that stops the game.
+    /// </summary>
+    private static float Step(Side s)
+    {
+        float dt = Time.timeScale <= 0f && s.Posed ? Time.unscaledDeltaTime : Time.deltaTime;
+        return 1f - MathF.Exp(-dt / Math.Max(0.01f, Plugin.CloseTime.Value / 3f));
     }
 
     private static void Move(Side s, float k)
@@ -149,6 +195,7 @@ internal static class Hands
         s.Source = s.Rigged = null;
         s.Renderers.Clear();
         s.Shown = "open";
+        s.Posed = false;
     }
 
     /// <summary>
@@ -251,7 +298,7 @@ internal static class Hands
         }
 
         var rig = GauntletRig.MakeJoints(best, hand, GauntletRig.FingerBases(hand), bestBind[bestGroup.bone], $"Flexible Finger Bones {tag} ");
-        var rigged = GauntletRig.RiggedCopy(bestGroup.mesh, best, rig, bestWeights, bestBind);
+        var rigged = GauntletRig.RiggedCopy(bestGroup.mesh, best, rig, bestWeights, bestBind, out var note);
         var names = new List<string>();
         foreach (var smr in bestGroup.list)
         {
@@ -266,6 +313,6 @@ internal static class Hands
         s.Source = bestGroup.mesh;
         s.Rigged = rigged;
         Plugin.L.LogInfo($"{name} rigged ({string.Join(", ", names)}; mesh '{bestGroup.mesh.name}', {best.Moved} vertices now follow " +
-                         $"{GauntletRig.JointCount} finger joints): {best.Report}");
+                         $"{GauntletRig.JointCount} finger joints; {note}): {best.Report}");
     }
 }

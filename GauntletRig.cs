@@ -28,7 +28,10 @@ namespace FlexibleFingerBones;
 ///     neighbouring fingers and stay on the hand.
 ///  4. Joints go to the middle of the knuckle ring and of the two lower rings. Each ring between two joints follows
 ///     both of them half and half, so the plates bend at the joint; the tip follows the last joint only.
-///  5. The palm side is where the fingers already curl to (the model's fingers are slightly bent), and each finger
+///  5. Each finger segment gets loop cuts near its joints (FullAutoWitch's idea). The model has one ring of corners per
+///     joint and none between, so a bend would squash the whole segment thin; with the cuts only the short piece right
+///     at the joint bends and the rest of the segment keeps its shape.
+///  6. The palm side is where the fingers already curl to (the model's fingers are slightly bent), and each finger
 ///     bends about the axis across it, so turning a joint by + closes the hand.
 /// </summary>
 public static class GauntletRig
@@ -65,6 +68,9 @@ public static class GauntletRig
         /// <summary>Per vertex: the joint it follows (-1: it keeps its own bones), the second joint (-1: none) and the first one's share.</summary>
         public int[] JointA, JointB;
         public float[] ShareA;
+
+        /// <summary>Per vertex: its finger (0..3 index to little, 4 the thumb; -1: not on a finger) and its ring there (1 = the first one above the knuckle; 0: the hand).</summary>
+        public int[] Finger, Ring;
 
         /// <summary>How many vertices now follow a finger joint.</summary>
         public int Moved;
@@ -220,7 +226,7 @@ public static class GauntletRig
             return null;
         }
 
-        // 5. The palm side: where the fingers curl to (away from the line of their first segment).
+        // 6. The palm side: where the fingers curl to (away from the line of their first segment).
         var palm = Vector3.zero;
         foreach (var f in rings)
         {
@@ -238,6 +244,7 @@ public static class GauntletRig
         // 4. Joints and weights.
         var plan = new Plan { Palm = palm };
         var jointOf = new Dictionary<int, (int a, int b, float share)>();
+        var ringOf = new Dictionary<int, (int finger, int ring)>();
         for (int fi = 0; fi < 4; fi++)
         {
             var f = rings[fi];
@@ -254,6 +261,9 @@ public static class GauntletRig
             foreach (int r in f.r1) jointOf[r] = (j, j + 1, 0.5f);
             foreach (int r in f.r2) jointOf[r] = (j + 1, j + 2, 0.5f);
             foreach (int r in f.tip) jointOf[r] = (j + 2, -1, 1f);
+            foreach (int r in f.r1) ringOf[r] = (fi, 1);
+            foreach (int r in f.r2) ringOf[r] = (fi, 2);
+            foreach (int r in f.tip) ringOf[r] = (fi, 3);
         }
         plan.Pos[12] = t0;
         plan.Pos[13] = t1;
@@ -265,13 +275,18 @@ public static class GauntletRig
         plan.Axis[12] = plan.Axis[13] = thumbAxis;
         foreach (int r in tMid) jointOf[r] = (12, 13, 0.5f);
         foreach (int r in tTip) jointOf[r] = (13, -1, 1f);
+        foreach (int r in tMid) ringOf[r] = (4, 1);
+        foreach (int r in tTip) ringOf[r] = (4, 2);
 
         plan.JointA = new int[n];
         plan.JointB = new int[n];
         plan.ShareA = new float[n];
+        plan.Finger = new int[n];
+        plan.Ring = new int[n];
         for (int i = 0; i < n; i++)
         {
-            plan.JointA[i] = plan.JointB[i] = -1;
+            plan.JointA[i] = plan.JointB[i] = plan.Finger[i] = -1;
+            if (rep[i] >= 0 && ringOf.TryGetValue(rep[i], out var at)) (plan.Finger[i], plan.Ring[i]) = at;
             if (rep[i] < 0 || !jointOf.TryGetValue(rep[i], out var w)) continue;
             plan.JointA[i] = w.a;
             plan.JointB[i] = w.b;
@@ -291,6 +306,104 @@ public static class GauntletRig
         plan.Report = sb.ToString();
         return plan;
     }
+
+    /// <summary>How far from a joint its loop cut sits, as a share of the finger segment.</summary>
+    private const float CutAt = 0.22f;
+
+    /// <summary>The loop cuts of one hand mesh: new vertices on the edges that run along the fingers, and all triangles anew.</summary>
+    public sealed class Cuts
+    {
+        /// <summary>The new vertices, numbered after the mesh's own: each sits on the edge from Low (nearer the wrist) to High, at the share At, and follows one joint.</summary>
+        public readonly List<(int Low, int High, float At, int Joint)> New = new();
+
+        /// <summary>The triangles of each submesh with the cuts in.</summary>
+        public readonly List<int[]> Triangles = new();
+    }
+
+    /// <summary>
+    /// Loop cuts across every finger segment: one near each joint (none near the finger's end, nothing bends there). The
+    /// new corners follow their segment's joint alone. Returns null (with the reason in <paramref name="why"/>) when a
+    /// triangle doesn't run from one ring to the next.
+    /// </summary>
+    public static Cuts Cut(Plan plan, List<int[]> triangles, out string why)
+    {
+        why = null;
+        var cuts = new Cuts();
+        int n = plan.Finger.Length;
+        var made = new Dictionary<(int low, int high, float at), int>();
+        foreach (var tri in triangles)
+        {
+            var list = new List<int>(tri.Length * 2);
+            for (int k = 0; k + 2 < tri.Length; k += 3)
+            {
+                int a = tri[k], b = tri[k + 1], c = tri[k + 2];
+                int ra = plan.Ring[a], rb = plan.Ring[b], rc = plan.Ring[c];
+                int low = Math.Min(ra, Math.Min(rb, rc)), high = Math.Max(ra, Math.Max(rb, rc));
+                if (low == high)
+                {
+                    list.Add(a);
+                    list.Add(b);
+                    list.Add(c);
+                    continue;
+                }
+                int finger = Math.Max(plan.Finger[a], Math.Max(plan.Finger[b], plan.Finger[c]));
+                if (high - low != 1 || Other(plan, a, finger) || Other(plan, b, finger) || Other(plan, c, finger))
+                {
+                    why = "a triangle doesn't run from one finger ring to the next";
+                    return null;
+                }
+
+                // One corner is alone on its ring: turn the triangle so that it comes first (same facing).
+                while ((ra == rb) || (ra == rc))
+                {
+                    (a, b, c) = (b, c, a);
+                    (ra, rb, rc) = (rb, rc, ra);
+                }
+                int joint = finger < 4 ? finger * 3 + low : 12 + low;
+                bool end = high == (finger < 4 ? 3 : 2);
+                bool up = ra == low; // the lone corner is on the lower ring
+                int cut = end ? 1 : 2;
+
+                // From the lone corner along both long edges; between two cuts lies a quad.
+                int p = a, q = a;
+                for (int s = 1; s <= cut + 1; s++)
+                {
+                    int p2 = b, q2 = c;
+                    if (s <= cut)
+                    {
+                        float at = (up ? s : cut + 1 - s) == 1 ? CutAt : 1f - CutAt;
+                        p2 = up ? Corner(a, b, at) : Corner(b, a, at);
+                        q2 = up ? Corner(a, c, at) : Corner(c, a, at);
+                    }
+                    list.Add(p);
+                    list.Add(p2);
+                    list.Add(q2);
+                    if (p != q)
+                    {
+                        list.Add(p);
+                        list.Add(q2);
+                        list.Add(q);
+                    }
+                    p = p2;
+                    q = q2;
+                }
+
+                int Corner(int lo, int hi, float at)
+                {
+                    if (made.TryGetValue((lo, hi, at), out int v)) return v;
+                    v = n + cuts.New.Count;
+                    cuts.New.Add((lo, hi, at, joint));
+                    made[(lo, hi, at)] = v;
+                    return v;
+                }
+            }
+            cuts.Triangles.Add(list.ToArray());
+        }
+        return cuts;
+    }
+
+    /// <summary>The vertex is on another finger.</summary>
+    private static bool Other(Plan plan, int v, int finger) => plan.Finger[v] >= 0 && plan.Finger[v] != finger;
 
     /// <summary>One hand's joints, as made by <see cref="MakeJoints"/>.</summary>
     public sealed class HandRig
@@ -358,13 +471,16 @@ public static class GauntletRig
 
     /// <summary>
     /// A copy of <paramref name="source"/> whose finger vertices follow the joints. The joints' bones are added after the
-    /// mesh's own (<paramref name="boneCount"/> of them), in <see cref="JointNames"/> order.
+    /// mesh's own, in <see cref="JointNames"/> order. The copy has the loop cuts; if they can't be made the fingers bend
+    /// without them. <paramref name="note"/> says which it is.
     /// </summary>
-    public static Mesh RiggedCopy(Mesh source, Plan plan, HandRig rig, BoneWeight[] weights, Matrix4x4[] bindposes)
+    public static Mesh RiggedCopy(Mesh source, Plan plan, HandRig rig, BoneWeight[] weights, Matrix4x4[] bindposes, out string note)
     {
         int boneCount = bindposes.Length;
-        var copy = MeshIO.Copy(source);
-        copy.name = source.name + " (fingers)";
+        var bind = new Matrix4x4[boneCount + JointCount];
+        Array.Copy(bindposes, bind, boneCount);
+        Array.Copy(rig.Bind, 0, bind, boneCount, JointCount);
+
         var w = (BoneWeight[])weights.Clone();
         for (int i = 0; i < w.Length; i++)
         {
@@ -380,12 +496,64 @@ public static class GauntletRig
                 weight1 = b < 0 ? 0f : 1f - share,
             };
         }
-        var bind = new Matrix4x4[boneCount + JointCount];
-        Array.Copy(bindposes, bind, boneCount);
-        Array.Copy(rig.Bind, 0, bind, boneCount, JointCount);
+
+        string why;
+        try
+        {
+            var cut = CutCopy(source, plan, w, bind, out why);
+            if (cut is not null)
+            {
+                note = $"loop cuts: {w.Length} -> {MeshIO.VertexCount(cut)} vertices";
+                return cut;
+            }
+        }
+        catch (Exception e)
+        {
+            why = $"{e.GetType().Name} {e.Message}";
+        }
+        note = $"no loop cuts ({why})";
+
+        var copy = MeshIO.Copy(source);
+        copy.name = source.name + " (fingers)";
         MeshIO.SetBindposes(copy, bind); // first, so the new weights never point past the bind poses
         MeshIO.SetWeights(copy, w);
         return copy;
+    }
+
+    /// <summary>The rigged copy with the loop cuts in: the mesh's own vertices as they are, the new corners in between.</summary>
+    private static Mesh CutCopy(Mesh source, Plan plan, BoneWeight[] weights, Matrix4x4[] bind, out string why)
+    {
+        var cuts = Cut(plan, MeshIO.Triangles(source), out why);
+        if (cuts is null) return null;
+        var verts = MeshIO.Vertices(source);
+        var normals = MeshIO.Normals(source);
+        var tangents = MeshIO.Tangents(source);
+        var uv = MeshIO.Uv(source);
+        int n = verts.Length, all = n + cuts.New.Count;
+        if (weights.Length != n || normals.Length != n || tangents.Length != n || uv.Length != n)
+        {
+            why = $"{n} vertices, but {weights.Length} weights, {normals.Length} normals, {tangents.Length} tangents, {uv.Length} texture points";
+            return null;
+        }
+        Array.Resize(ref verts, all);
+        Array.Resize(ref normals, all);
+        Array.Resize(ref tangents, all);
+        Array.Resize(ref uv, all);
+        Array.Resize(ref weights, all);
+        int first = bind.Length - JointCount;
+        for (int k = 0; k < cuts.New.Count; k++)
+        {
+            var (lo, hi, at, joint) = cuts.New[k];
+            int v = n + k;
+            verts[v] = verts[lo] + (verts[hi] - verts[lo]) * at;
+            normals[v] = (normals[lo] + (normals[hi] - normals[lo]) * at).normalized;
+            Vector4 ta = tangents[lo], tb = tangents[hi];
+            var t = new Vector3(ta.x + (tb.x - ta.x) * at, ta.y + (tb.y - ta.y) * at, ta.z + (tb.z - ta.z) * at).normalized;
+            tangents[v] = new Vector4(t.x, t.y, t.z, ta.w);
+            uv[v] = uv[lo] + (uv[hi] - uv[lo]) * at;
+            weights[v] = new BoneWeight { boneIndex0 = first + joint, weight0 = 1f };
+        }
+        return MeshIO.Make(source, source.name + " (fingers)", verts, normals, tangents, uv, weights, bind, cuts.Triangles);
     }
 
     /// <summary>

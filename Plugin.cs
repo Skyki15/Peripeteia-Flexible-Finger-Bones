@@ -16,7 +16,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "community.peripeteia.flexiblefingerbones";
     public const string Name = "Flexible Finger Bones";
-    public const string Version = "0.1.0";
+    public const string Version = "1.0.0";
 
     internal static ManualLogSource L;
 
@@ -30,10 +30,11 @@ public class Plugin : BasePlugin
     {
         L = Log;
 
-        Enabled = Config.Bind("General", "Enabled", true,
-            "Her fingers close round the weapon in her hand. Off: her hands stay open, as the game made them.");
+        // All hidden from the Mod Configurator, as they were in Melee Overhaul (the user's wish, 1.5.5 there).
+        Enabled = Config.Bind("General", "Enabled", true, new ConfigDescription(
+            "Her fingers close round the weapon in her hand. Off: her hands stay open, as the game made them.", null, "Hidden"));
         CloseTime = Config.Bind("General", "CloseTime", 0.15f, new ConfigDescription(
-            "Seconds her fingers take to close round a weapon or to open again.", new AcceptableValueRange<float>(0.02f, 1f)));
+            "Seconds her fingers take to close round a weapon or to open again.", new AcceptableValueRange<float>(0.02f, 1f), "Hidden"));
 
         GunFingers = Amount("Gun grip", "Fingers", 0.45f, "How far the middle, ring and little fingers of her right hand close round a gun's grip.");
         GunTrigger = Amount("Gun grip", "TriggerFinger", 0.25f, "How far the index finger closes (it rests on the trigger).");
@@ -54,7 +55,7 @@ public class Plugin : BasePlugin
 
     private ConfigEntry<float> Amount(string section, string key, float value, string what) =>
         Config.Bind(section, key, value, new ConfigDescription(what + " 0 = open (as the game made the hand), 1 = a tight fist.",
-            new AcceptableValueRange<float>(0f, 1f)));
+            new AcceptableValueRange<float>(0f, 1f), "Hidden"));
 }
 
 internal static class Patches

@@ -4,7 +4,14 @@ BepInEx mod for the game Peripeteia. Marie's gauntlet fingers get joints and clo
 
 See [README.txt](README.txt) for the full guide, settings and changelog.
 
-Melee Overhaul already has this built in: don't use both.
+## Mods that use it
+
+- Weapon HUD Editor (1.3.0 or newer): set each finger per gun.
+- Melee Overhaul (1.5.8 or newer): finger poses for its melee weapons. Older versions turn their own finger poses off while this mod is installed.
+
+Both also work without it. To use it in your own mod, see "For modders" in [README.txt](README.txt) and [Api.cs](Api.cs).
+
+Thanks to FullAutoWitch for the idea of adding loop cuts to her fingers.
 
 ## Install
 
