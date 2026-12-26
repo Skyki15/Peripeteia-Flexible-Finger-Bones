@@ -2,6 +2,8 @@
 
 BepInEx mod for the game Peripeteia. Marie's gauntlet fingers get joints and close round what she holds.
 
+**Download:** [Flexible Finger Bones on ModDB](https://www.moddb.com/games/peripeteia/addons/flexible-finger-bones)
+
 See [README.txt](README.txt) for the full guide, settings and changelog.
 
 ## Mods that use it
